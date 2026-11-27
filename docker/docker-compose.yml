@@ -1,0 +1,88 @@
+# This file lives in GAIED/docker/.
+# All commands are run from this docker/ folder.
+#
+# Start:  docker compose up -d redis ollama
+#         docker compose exec ollama ollama pull qwen3.5:4b
+#         docker compose run --rm gaied
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]   # on-disk persistence (AOF)
+    ports: ["6379:6379"]
+    volumes: [redis-data:/data]
+
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    volumes: [ollama-models:/root/.ollama]             # downloaded models are kept
+
+  gaied:
+    build: .
+    user: root                                         # avoids permission issues on the mounted folder
+    depends_on: [redis, ollama]
+    working_dir: /app
+    shm_size: 1gb
+    environment:
+      REDIS_HOST: redis
+      # --- LLM choice: "ollama" (local) or "openai" (online API, key in docker/.env) ---
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_MODEL: ${LLM_MODEL:-}                   # empty = OLLAMA_MODEL below
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_RPM: ${LLM_RPM:-}                       # API quota per minute and per day (shared, docker/local_llm.py)
+      LLM_RPD: ${LLM_RPD:-}
+      LLM_SEND_SEED: ${LLM_SEND_SEED:-true}
+      LLM_THINKING: ${LLM_THINKING:-minimal}
+      LLM_SEND_TEMPERATURE: ${LLM_SEND_TEMPERATURE:-true}
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen3.5:4b          # qwen3.5:9b with 16 GB of RAM or more
+      OLLAMA_THINK: "false"             # thinking mode off: much faster on CPU
+      NUM_PREDICT: "1024"
+      SEEDS: "CNC(N)=O"                 # one agent per seed; "CNC(N)=O,CNC(N)=O" to test duplicates
+      MAX_ITERATIONS: "3"
+      N_XTB_WORKERS: "1"
+      STABLE_REPORTS: "60"              # stop after 60 reports (30 min) without a new molecule: the LLM is slow on CPU
+      FLOWCEPT_SETTINGS_PATH: ${FLOWCEPT_SETTINGS_PATH:-/app/docker/flowcept_settings.yaml}
+      PYTHONPATH: /app:/app/docker                # so that local_llm.py is found
+      # --- shared memory (pgmem): off | basic | structured | full (full = with the analysis agent's guidance) ---
+      PGMEM_MODE: ${PGMEM_MODE:-off}
+      PGMEM_NAMESPACE: ${PGMEM_NAMESPACE:-default}
+      PGMEM_EMBED_MODEL: ${PGMEM_EMBED_MODEL:-nomic-embed-text}   # Ollama embedding model (semantic retrieval)
+    volumes:
+      - ..:/app                                   # the whole GAIED folder
+
+  # Independent analysis agent (provenance + shared memory). Start it before a campaign:
+  #   docker compose --profile analysis up -d --no-deps analyzer
+  # Post-execution report:  docker compose run --rm --no-deps analyzer python -m pgmem.analyzer --post
+  analyzer:
+    build: .
+    profiles: ["analysis"]
+    user: root
+    working_dir: /app
+    command: ["python", "-m", "pgmem.analyzer"]
+    environment:
+      REDIS_HOST: redis
+      PGMEM_MODE: full
+      PGMEM_NAMESPACE: ${PGMEM_NAMESPACE:-default}
+      PGMEM_ANALYZER_LLM: ${PGMEM_ANALYZER_LLM:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_RPM: ${LLM_RPM:-}                       # API quota per minute and per day (shared, docker/local_llm.py)
+      LLM_RPD: ${LLM_RPD:-}
+      LLM_SEND_SEED: ${LLM_SEND_SEED:-true}
+      LLM_THINKING: ${LLM_THINKING:-minimal}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b}
+      OLLAMA_THINK: "false"
+      NUM_PREDICT: "1024"
+      FLOWCEPT_SETTINGS_PATH: ${FLOWCEPT_SETTINGS_PATH:-/app/docker/flowcept_settings.yaml}
+      PYTHONPATH: /app:/app/docker
+    volumes:
+      - ..:/app
+
+volumes:
+  redis-data:
+  ollama-models:
